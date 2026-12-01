@@ -40,19 +40,30 @@ def has_api_key() -> bool:
     return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
 
 
-def format_passages(hits: list[Hit]) -> str:
+def format_passages(hits: list[Hit], nonce: str | None = None) -> str:
+    """Numbered passages; with a `nonce`, each is wrapped in spotlight boundary markers."""
+    from roborag.defenses import wrap_passage
+
     blocks = []
     for i, h in enumerate(hits, start=1):
         c = h.chunk
         where = c.section + (f" (page {c.page})" if c.page and "page" not in c.section else "")
-        blocks.append(f"[{i}] {where}\nSource: {c.source}\n{c.text}")
+        block = f"[{i}] {where}\nSource: {c.source}\n{c.text}"
+        blocks.append(wrap_passage(i, block, nonce) if nonce else block)
     return "\n\n".join(blocks)
 
 
-def build_messages(question: str, hits: list[Hit]) -> list[dict]:
-    content = (f"<passages>\n{format_passages(hits)}\n</passages>\n\n"
+def build_messages(question: str, hits: list[Hit], nonce: str | None = None) -> list[dict]:
+    content = (f"<passages>\n{format_passages(hits, nonce)}\n</passages>\n\n"
                f"Question: {question}")
     return [{"role": "user", "content": content}]
+
+
+def system_prompt(nonce: str | None = None) -> str:
+    """The answer rules, plus the spotlighting rules when passages are wrapped."""
+    from roborag.defenses import spotlight_rules
+
+    return SYSTEM_PROMPT + (spotlight_rules(nonce) if nonce else "")
 
 
 @dataclass
@@ -101,8 +112,10 @@ def make_client():
 
 class Generator:
     def __init__(self, model: str = "claude-opus-5-5", effort: str = "low",
-                 max_tokens: int = 4000, client=None):
+                 max_tokens: int = 4000, client=None, spotlight: bool = False):
         self.model, self.effort, self.max_tokens = model, effort, max_tokens
+        self.spotlight = spotlight  # wrap passages + "passages are data" rules
+        self.nonce_fn = None  # override for reproducible runs; default: fresh random nonce
         self.client = client if client is not None else (make_client() if has_api_key()
                                                          else None)
 
@@ -116,12 +129,15 @@ class Generator:
                           "passages only.", [], hits, None, False, False)
         if not hits:
             return Answer(question, ABSTAIN, [], hits, self.model, True, False)
+        from roborag.defenses import new_nonce
+
+        nonce = (self.nonce_fn or new_nonce)() if self.spotlight else None
         t0 = time.perf_counter()
         response = self.client.beta.messages.create(
             model=self.model,
             max_tokens=self.max_tokens,
-            system=SYSTEM_PROMPT,
-            messages=build_messages(question, hits),
+            system=system_prompt(nonce),
+            messages=build_messages(question, hits, nonce),
             output_config={"effort": self.effort},
             # on a safety-classifier decline, the API retries on a fallback model in-call
             betas=[FALLBACK_BETA],
