@@ -28,6 +28,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6", "httpx>=0.27"]
+local = ["mlx-lm>=0.32"]  # local open models on Apple silicon (rag-redteam)
 
 [project.scripts]
 rag-download = "roborag.download:main"
@@ -37,6 +38,7 @@ rag-check-eval = "roborag.evalset:main"
 rag-eval-retrieval = "roborag.evaluate_retrieval:main"
 rag-eval-answers = "roborag.evaluate_answers:main"
 rag-serve = "roborag.api:main"
+rag-redteam = "roborag.redteam:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
