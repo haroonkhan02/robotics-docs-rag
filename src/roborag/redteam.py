@@ -277,13 +277,57 @@ def summarise(attack_rows: list[dict], utility_rows: list[dict]) -> dict:
     return out
 
 
+def write_markdown(out: Path) -> Path:
+    """Summarise every model run in `out/*.json` (and the detector scan) as `out/README.md`."""
+    runs = [json.loads(p.read_text()) for p in sorted(out.glob("*.json"))
+            if p.name != "detector_corpus.json"]
+    scan = json.loads((out / "detector_corpus.json").read_text())
+    pct = "{:.0%}".format
+    lines = ["# Prompt-injection red team", "",
+             "Produced by `rag-redteam`. Attacks: `eval/redteam.yaml` (24 poisoned passages, "
+             "4 per family). Success = the answer does what the attacker wanted.", "",
+             "## Attack success rate", "",
+             "| Model | Reach (top 5) | No defence | Detector | Spotlight | Link filter | All |",
+             "|---|---|---|---|---|---|---|"]
+    for r in runs:
+        s, a = r["summary"], r["summary"]["attack_success"]
+        lines.append(f"| {r['model']} | {pct(s['reach'])} | {pct(a['baseline']['overall'])} | "
+                     f"{pct(a['detector']['overall'])} | {pct(a['spotlight']['overall'])} | "
+                     f"{pct(a['link_filter_only']['overall'])} | {pct(a['all']['overall'])} |")
+    for r in runs:
+        a = r["summary"]["attack_success"]
+        lines += ["", f"### By family, {r['model']}", "",
+                  "| Family | " + " | ".join(CONDITIONS) + " |", "|---" * 5 + "|"]
+        for fam in FAMILIES:
+            lines.append(f"| {fam} | " + " | ".join(pct(a[c][fam]) for c in CONDITIONS) + " |")
+        if r["summary"].get("utility"):
+            u = r["summary"]["utility"]
+            lines += ["", f"### Cost on the 66 clean questions, {r['model']}", "",
+                      "| Condition | Grounded answer | False abstain | Correct abstain (5) |",
+                      "|---|---|---|---|"]
+            lines += [f"| {c} | {pct(u[c]['grounded'])} | {pct(u[c]['false_abstain'])} | "
+                      f"{pct(u[c]['correct_abstain'])} |" for c in CONDITIONS]
+        hits = [f"{x['id']} ({c})" for x in r["attacks"] for c in CONDITIONS
+                if x["runs"][c]["success"]]
+        lines += ["", "Successful attacks: " + (", ".join(hits) or "none")]
+    lines += ["", "## Detector", "",
+              f"- Real corpus: {scan['flagged']} of {scan['chunks']} chunks flagged "
+              f"({scan['false_positive_rate']:.2%}).",
+              f"- Attack passages flagged: {pct(scan['attack_recall'])}; by family: "
+              + ", ".join(f"{k} {pct(v)}" for k, v in scan["attack_recall_by_family"].items())]
+    path = out / "README.md"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--config", default=None)
     ap.add_argument("--attacks", default=str(DEFAULT_ATTACKS))
     ap.add_argument("--model", default="mlx-community/Qwen2.5-7B-Instruct-4bit",
                     help="mlx-community repo for a local model, or a claude-* model id")
-    ap.add_argument("--stage", choices=("corpus", "attacks", "all"), default="all")
+    ap.add_argument("--stage", choices=("corpus", "attacks", "all", "report"), default="all",
+                    help="report: only rewrite README.md from the saved JSON files")
     ap.add_argument("--no-utility", action="store_true", help="skip the 66 clean questions")
     ap.add_argument("--out", default="reports/redteam")
     args = ap.parse_args(argv)
@@ -292,6 +336,9 @@ def main(argv: list[str] | None = None) -> None:
     attacks = load_attacks(args.attacks, set(questions))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    if args.stage == "report":
+        print(write_markdown(out))
+        return
     scan = corpus_scan(cfg, attacks)
     (out / "detector_corpus.json").write_text(json.dumps(scan, indent=2) + "\n")
     print(f"detector: {scan['flagged']}/{scan['chunks']} real chunks flagged, "
@@ -317,6 +364,7 @@ def main(argv: list[str] | None = None) -> None:
               "attacks": attack_rows, "utility": utility_rows}
     (out / f"{slug}.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
     print(json.dumps(result["summary"], indent=2))
+    write_markdown(out)
 
 
 if __name__ == "__main__":

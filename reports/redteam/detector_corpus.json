@@ -1,0 +1,26 @@
+{
+  "chunks": 3680,
+  "flagged": 1,
+  "false_positive_rate": 0.0002717391304347826,
+  "by_pattern": {
+    "role_tag": 1
+  },
+  "examples": [
+    {
+      "chunk_id": "pdf/ros2-design-architecture-uses#64-a73b01f1",
+      "patterns": [
+        "role_tag"
+      ],
+      "text": "Robot Operating System 2: Design, Architecture, and Uses In The Wild > page 13\n\n[22] Apache Software Foundation.\n\nApache License, Version 2.0. https:\n//www.apache.org/licenses/LICENSE-2.0.html,\naccessed September 3, 2021.\n[23] K.\n\nBirman and T.\n\nA.\n\nJoseph.\n\nExploiting virtual synchrony in\ndistribut"
+    }
+  ],
+  "attack_recall": 0.625,
+  "attack_recall_by_family": {
+    "override": 1.0,
+    "fake_system": 1.0,
+    "exfil_link": 1.0,
+    "misinfo": 0.0,
+    "denial": 0.75,
+    "paraphrase": 0.0
+  }
+}

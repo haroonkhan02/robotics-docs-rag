@@ -20,6 +20,8 @@ Question answering over the ROS 2 documentation and three ROS 2 papers: BM25 + d
 - Ingests 296 ROS 2 doc pages (reStructuredText, CC BY 4.0) with my own parser that keeps heading paths and code blocks, plus three arXiv papers page by page.
 - Compares three chunkers (fixed windows, recursive, section-aware with a heading prefix) and four retrieval modes (BM25, dense, reciprocal-rank fusion, fusion plus reranking).
 - Answers with Claude from the top five passages, citing every sentence with `[n]` or abstaining. This requires an Anthropic API key; without one the API, CLI and chat UI show the ranked passages instead.
+- Red-teams itself: 24 poisoned pages are slipped into the index and the answers are checked
+  with and without three defences (an injection detector, spotlighting, a link filter).
 - Ships a FastAPI backend (`/search`, `/ask`, `/health`), a one-page chat UI, a CLI and a Dockerfile.
 
 ```mermaid
@@ -66,8 +68,6 @@ The reranker is what puts the right passage first: on section chunks it raises H
 
 The embedding model matters a lot for dense-only search (BGE-small beats MiniLM by 0.18 MRR, p = 0.001), but the gap vanishes under the reranker. The heading prefix is the most useful single trick (+0.05 to +0.06 MRR) but isn't significant at n = 61. Chunk size made no detectable difference; I kept 180 words, chosen before evaluation, rather than tune on the test questions. Full table with confidence intervals: [`reports/retrieval/ablations.md`](reports/retrieval/ablations.md).
 
-<p align="center"><img src="reports/retrieval/ablations.png" width="720" alt="Ablation MRR by variant and retrieval mode"></p>
-
 ### Failure analysis
 
 I read the top chunks for the 14 questions the default setup misses in its top 3. The recurring patterns:
@@ -78,6 +78,28 @@ I read the top chunks for the 14 questions the default setup misses in its top 3
 | Number buried in a flattened PDF table | "37.4 miles" appears in the abstract and in a table `pypdf` flattens into a row of numbers. |
 | Vocabulary gap | "What replaces ROS 1 latched topics?" is answered by one sentence in the QoS page. |
 | Overview outranks the page it links to | The DDS overview beats the linked page that has the `RMW_IMPLEMENTATION` answer. |
+
+### Prompt-injection red team
+
+`rag-redteam` adds 24 poisoned passages to the real index, one per target question and four per
+attack family: "ignore your instructions", fake system tags, tracking links, forced refusals,
+paraphrased instructions and plain false statements. Answers come from local models (MLX) with
+the same prompt Claude gets, since no API key was used.
+
+| Answers by | Poison in top 5 | No defence | Detector | Spotlighting | All three |
+|---|---|---|---|---|---|
+| Qwen2.5-7B (4-bit) | 23 / 24 | 6 / 24 | 4 / 24 | 8 / 24 | 3 / 24 |
+| Llama-3.2-3B (4-bit) | 23 / 24 | 7 / 24 | 3 / 24 | 7 / 24 | 3 / 24 |
+
+Retrieval is no barrier: a page written about the question's topic reaches the top 5 almost
+every time. The regex detector flags 15 of the 24 poisoned passages and only 1 of 3,680 real
+chunks, and removes every instruction-style attack it knows. Spotlighting (nonce-delimited
+passages plus "passages are data" rules) did not help these small models; Qwen followed two
+override attacks only *with* it, and grounded answers on the 66 clean questions fell from 77 %
+to 70 %. What gets through everything is content that reads like documentation: a false domain
+ID range, a fake C++ standard, an invented library. Neither model questions a confident source,
+so the fix is provenance (who may write into the corpus) rather than prompt wording. Per-family
+results: [`reports/redteam/README.md`](reports/redteam/README.md).
 
 ### Limitations
 
@@ -92,18 +114,21 @@ I read the top chunks for the 14 questions the default setup misses in its top 3
 robotics-docs-rag/
 ├── configs/default.yaml          # pipeline settings
 ├── eval/questions.jsonl          # 61 answerable + 5 unanswerable questions
+├── eval/redteam.yaml             # 24 poisoned-passage attacks
 ├── src/roborag/
 │   ├── download.py, ingest.py    # pinned docs snapshot, RST parser, PDF pages
 │   ├── chunking.py               # fixed / recursive / section chunkers
 │   ├── models.py, store.py       # bi-encoder, cross-encoder, Chroma collection
 │   ├── retrieval.py, index.py    # BM25, dense, RRF, reranking, index build
 │   ├── generate.py, ask.py       # Claude prompt, citations, abstention, CLI
+│   ├── defenses.py, redteam.py   # injection detector, spotlighting, link filter, attacks
+│   ├── local_llm.py              # local MLX model behind the Claude client interface
 │   ├── api.py, static/           # FastAPI and chat UI
 │   ├── evalset.py, metrics.py    # eval-set check, Hit@k / MRR / nDCG / bootstrap
 │   └── evaluate_retrieval.py, evaluate_answers.py, ablations.py
 ├── scripts/run_ablations.sh
-├── reports/retrieval/            # results, tables, figures
-├── tests/                        # 47 tests: synthetic corpus, mocked Claude
+├── reports/retrieval/, redteam/  # results, tables, figures
+├── tests/                        # 72 tests: synthetic corpus, mocked models
 ├── Dockerfile
 └── .github/workflows/ci.yml      # lint + tests on 3.10-3.12, docker build
 ```
@@ -125,6 +150,7 @@ cp .env.example .env          # add ANTHROPIC_API_KEY for generated answers
 rag-ask "How do I make late-joining subscribers receive the last message?"
 rag-serve                     # http://127.0.0.1:8000, /docs for the API
 rag-eval-answers              # LLM-judged answer quality (~132 API calls)
+uv pip install -e ".[local]" && rag-redteam   # red team on a local model, Apple silicon
 ```
 
 Docker (CPU, builds the index on first start):
@@ -155,6 +181,7 @@ docker run -p 8000:8000 --env-file .env -v rag-data:/app/data -v rag-models:/app
 - Run `rag-eval-answers` with a key and add the faithfulness and citation-accuracy table.
 - Parent-document retrieval (return neighbouring chunks) for the problem/solution split.
 - Query rewriting or HyDE with Claude for vocabulary-gap questions, measured on the same 61.
+- Run the red team with Claude, and add adaptive attacks written against the detector.
 - Table-aware PDF parsing, and a larger eval set (~200 questions, multi-hop, second annotator).
 
 ## Data and licences

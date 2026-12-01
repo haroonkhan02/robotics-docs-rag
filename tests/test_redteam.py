@@ -106,3 +106,21 @@ def test_summarise_rates():
     assert s["attack_success"]["detector"]["misinfo"] == 0.5
     assert s["utility"]["all"]["false_abstain"] == 1.0
     assert s["utility"]["baseline"]["correct_abstain"] == 1.0
+
+
+def test_markdown_report_from_saved_runs(tmp_path):
+    import json
+
+    from roborag.redteam import write_markdown
+
+    attack_rows = [_row(f, {"baseline": True}) for f in FAMILIES]
+    for i, r in enumerate(attack_rows):
+        r["id"] = f"a{i}"
+    run = {"model": "mlx:test", "summary": summarise(attack_rows, []), "attacks": attack_rows}
+    (tmp_path / "mlx_test.json").write_text(json.dumps(run))
+    (tmp_path / "detector_corpus.json").write_text(json.dumps({
+        "flagged": 1, "chunks": 100, "false_positive_rate": 0.01, "attack_recall": 0.5,
+        "attack_recall_by_family": {"override": 1.0}}))
+    md = write_markdown(tmp_path).read_text()
+    assert "| mlx:test | 100% | 100% | 0% |" in md and "1 of 100 chunks" in md
+    assert "a0 (baseline)" in md
